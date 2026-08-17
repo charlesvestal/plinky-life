@@ -316,6 +316,6 @@
 <text class="k" x="654" y="477.0">10% .. 100% of the step</text>
 <text class="h" x="654" y="539.0">ACCENT</text>
 <text class="k" x="654" y="553.0">crowded cells hit harder</text>
-<text class="t" x="26" y="680">Selected pad bright; the rest of the row dim. Row 15: LD loads a preset, SND edits the sound, P2 flips to the behaviour page, PLY plays</text>
-<text class="t" x="26" y="695">this voice by hand.</text>
+<text class="t" x="26" y="680">Blank faceplates: the voice pads are row 1. On Chords and Drums they move to row 0 and row 1 goes dark. Selected pad bright, the rest of</text>
+<text class="t" x="26" y="695">the row dim. Row 15: LD loads a preset, SND edits the sound, P2 flips to the behaviour page, PLY plays by hand.</text>
 </svg>
