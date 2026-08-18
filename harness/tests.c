@@ -1078,6 +1078,99 @@ static void test_phrase_handles_slow_generation_rates(void) {
           "4 gens at 2BAR read as %d/%d unit %d", p.num, p.den, p.unit);
 }
 
+/* The assumption the loop feature rests on: a restored frame re-derives the
+   identical future. If a future rule or respawn change breaks this, loops stop
+   repeating - subtly, and only sometimes. This test is the guard. */
+static void run_generations(life_world_t *w, life_respawn_t *r, int n, int rule,
+                            int floor, int stable, int amount) {
+    life_world_t scratch;
+    life_stats_t st;
+    for (int i = 0; i < n; ++i) {
+        life_step_rule(w, &scratch, &st, rule);
+        memcpy(w->cell, scratch.cell, LIFE_CELLS);
+        if (life_respawn_tick(r, &st, floor, stable))
+            life_respawn_apply(w, r, amount);
+    }
+}
+
+static void test_restore_reproduces_the_future(void) {
+    life_world_t start, a, b;
+    life_respawn_t ra, rb;
+    loop_frame_t f;
+
+    fill_pseudorandom(&start, 12345u);
+
+    a = start;
+    life_respawn_init(&ra, 0xC0FFEEu);
+    loop_frame_set(&f, &a, &ra);
+    run_generations(&a, &ra, 16, 0, 0, 0, 0);   /* respawn disabled */
+
+    loop_frame_to_world(&f, &b);
+    loop_frame_to_respawn(&f, &rb);
+    run_generations(&b, &rb, 16, 0, 0, 0, 0);
+
+    CHECK(memcmp(a.cell, b.cell, LIFE_CELLS) == 0,
+          "restored world diverged after 16 generations");
+}
+
+static void test_restore_reproduces_the_future_through_a_respawn(void) {
+    life_world_t start, a, b;
+    life_respawn_t ra, rb;
+    loop_frame_t f;
+    int fired_a = 0;
+
+    /* A near-empty world trips the density floor immediately, so respawn is
+       guaranteed to fire inside the window. */
+    life_clear(&start);
+    start.cell[0] = 1;
+    start.cell[1] = 1;
+
+    a = start;
+    life_respawn_init(&ra, 0xBEEF01u);
+    loop_frame_set(&f, &a, &ra);
+    {
+        life_world_t scratch;
+        life_stats_t st;
+        for (int i = 0; i < 16; ++i) {
+            life_step_rule(&a, &scratch, &st, 0);
+            memcpy(a.cell, scratch.cell, LIFE_CELLS);
+            if (life_respawn_tick(&ra, &st, 20, 4)) {
+                life_respawn_apply(&a, &ra, 8);
+                ++fired_a;
+            }
+        }
+    }
+    CHECK(fired_a > 0, "respawn never fired, so this test proves nothing");
+
+    loop_frame_to_world(&f, &b);
+    loop_frame_to_respawn(&f, &rb);
+    run_generations(&b, &rb, 16, 0, 20, 4, 8);
+
+    CHECK(memcmp(a.cell, b.cell, LIFE_CELLS) == 0,
+          "restored world diverged through a respawn");
+    CHECK(ra.rng == rb.rng, "respawn rng diverged: %u vs %u", ra.rng, rb.rng);
+}
+
+static void test_restore_reproduces_every_ruleset(void) {
+    for (int rule = 0; rule < LIFE_NUM_RULESETS; ++rule) {
+        life_world_t a, b;
+        life_respawn_t ra, rb;
+        loop_frame_t f;
+
+        fill_pseudorandom(&a, (unsigned int)(rule + 1) * 7919u);
+        life_respawn_init(&ra, 0x51EEDu);
+        loop_frame_set(&f, &a, &ra);
+        run_generations(&a, &ra, 32, rule, 20, 4, 8);
+
+        loop_frame_to_world(&f, &b);
+        loop_frame_to_respawn(&f, &rb);
+        run_generations(&b, &rb, 32, rule, 20, 4, 8);
+
+        CHECK(memcmp(a.cell, b.cell, LIFE_CELLS) == 0,
+              "restored world diverged under ruleset %d", rule);
+    }
+}
+
 /* ------------------------------------------------------------------------- */
 
 int main(void) {
@@ -1168,6 +1261,10 @@ int main(void) {
     test_phrase_reads_as_bars_when_it_divides();
     test_phrase_reduces_fractional_loops();
     test_phrase_handles_slow_generation_rates();
+
+    test_restore_reproduces_the_future();
+    test_restore_reproduces_the_future_through_a_respawn();
+    test_restore_reproduces_every_ruleset();
 
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
