@@ -85,6 +85,25 @@ static const char *const life_rate_names[] = {
 };
 #define LIFE_NUM_RATES ((int)(sizeof(life_rates) / sizeof(life_rates[0])))
 
+/* --- Loop lengths --------------------------------------------------------
+
+   Counted in GENERATIONS, never note values. A loop of N generations lasts
+   N x gen_rate, so the musical duration falls out of the generation clock
+   instead of needing a second clock to keep in sync with it - and a loop
+   shorter than one generation, which is what "8-bar generations, quarter-note
+   loop" would ask for, cannot be expressed at all.
+
+   Index 0 is OFF. Eleven entries, so the row is the same width as swing. */
+static const unsigned char life_loop_lens[] = { 0, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32 };
+#define LIFE_NUM_LOOP_LENS ((int)(sizeof(life_loop_lens) / sizeof(life_loop_lens[0])))
+
+enum {
+    LIFE_LOOP_OFF = 0,
+    LIFE_LOOP_ARMED,    /* waiting for the boundary that locks it */
+    LIFE_LOOP_LOCKED,   /* jumping back one length at every boundary */
+    LIFE_LOOP_RETAKE,   /* running free for one length, then locking on that */
+};
+
 static const char *const life_note_names[12] = {
     "C   ", "C#  ", "D   ", "D#  ", "E   ", "F   ",
     "F#  ", "G   ", "G#  ", "A   ", "A#  ", "B   ",
@@ -325,6 +344,10 @@ struct life : panel_t {
     uint8_t rule_set;         /* which cellular automaton rule the world runs */
     uint8_t swing;            /* 0..100, applied to every voice */
     uint8_t swing_pattern;    /* 0 = plain swing, 1..7 = the stolper patterns */
+
+    loop_buf_t loop_buf;      /* every generation, packed - always recording */
+    uint8_t loop_len;         /* index into life_loop_lens; 0 = OFF */
+    uint8_t loop_state;       /* LIFE_LOOP_* */
     uint8_t v_accent[LIFE_NUM_VOICES];  /* 0..100: how much crowding drives velocity */
     uint8_t v_prob[LIFE_NUM_VOICES];    /* 0..100: how much lone cells get skipped */
     uint8_t v_ratchet[LIFE_NUM_VOICES]; /* 0..100: how much crowding adds repeats */
@@ -803,6 +826,58 @@ struct life : panel_t {
         send_simulation_cv();
     }
 
+    /* Jump the world back `len` generations.
+
+       Restores the simulation's whole state - the world plus the respawn
+       stream that decides when cells are sprinkled back in - and prev_world
+       with it, so tie logic does not see one generation of nonsense at the
+       seam. Returns false when the ring has not got that much history yet,
+       which leaves an armed loop armed rather than half-applying.
+
+       Everything else deliberately keeps running. Playheads, note chance,
+       ratchets and conditionals all carry their own state across the jump,
+       which is what stops a fixed world being a fixed performance: the palette
+       repeats, the reading of it does not. */
+    bool loop_restore(int len) {
+        loop_frame_t target, before;
+        if (!loop_peek(&loop_buf, len, &target)) return false;
+        loop_frame_to_world(&target, &world);
+        loop_frame_to_respawn(&target, &respawn);
+        if (loop_peek(&loop_buf, len + 1, &before))
+            loop_frame_to_world(&before, &prev_world);
+        return true;
+    }
+
+    /* One call per generation, with that generation's transport-derived index.
+
+       Recording is unconditional - it is what makes arming retroactive. By the
+       time you press a pad, the phrase you want is already in the ring, so what
+       locks is the phrase you just played rather than the one you are about to. */
+    void loop_on_generation(uint32_t index) {
+        loop_record(&loop_buf, &world, &respawn);
+
+        int len = (int)life_loop_lens[loop_len];
+        if (!len || loop_state == LIFE_LOOP_OFF) return;
+        if (index % (uint32_t)len) return;      /* not a boundary */
+
+        switch (loop_state) {
+        case LIFE_LOOP_ARMED:
+            if (loop_restore(len)) loop_state = LIFE_LOOP_LOCKED;
+            break;
+        case LIFE_LOOP_LOCKED:
+            loop_restore(len);
+            break;
+        case LIFE_LOOP_RETAKE:
+            /* One length of free running is over, so the fresh material - and
+               anything drawn during it - is now the loop. Nothing to restore
+               this time; the next boundary jumps back onto exactly this. */
+            loop_state = LIFE_LOOP_LOCKED;
+            break;
+        default:
+            break;
+        }
+    }
+
     /* How many notes this playhead may sound at once.
 
        Every audible playhead is guaranteed one voice, so a chord can never
@@ -948,12 +1023,27 @@ struct life : panel_t {
             /* A long stall can report many crossed edges at once. Cap the catch
                up so a seek cannot burn hundreds of generations inside an IRQ. */
             if (gen_edges > LIFE_MAX_CATCHUP) gen_edges = LIFE_MAX_CATCHUP;
-            for (int i = 0; i < gen_edges; ++i) step_generation();
+            /* step_index() is derived from the transport phase rather than
+               counted here, so the loop grid stays welded to the bar grid
+               across a seek. A counter of our own would drift permanently, and
+               there would be no way back short of stopping the transport. */
+            uint32_t last = gen_div.step_index();
+            for (int i = 0; i < gen_edges; ++i) {
+                step_generation();
+                loop_on_generation(last - (uint32_t)(gen_edges - 1 - i));
+            }
         }
 
 
         uint32_t now = time_us();
         bool seeked = has_transport_just_seeked();
+
+        /* A seek invalidates the ring - the stored generations belong to a
+           position the transport has left. Drop back to waiting for a boundary
+           and let the grid re-establish itself, which is the same call
+           LIFE_MAX_CATCHUP already makes about reconstructing history after a
+           large jump. */
+        if (seeked && loop_state != LIFE_LOOP_OFF) loop_state = LIFE_LOOP_ARMED;
 
         /* Ratchets land between divider edges, so they are their own pass. */
         for (int v = 0; v < LIFE_NUM_VOICES; ++v) {
@@ -2535,6 +2625,9 @@ struct life : panel_t {
         rule_set = 0;             /* Conway */
         swing = 0;
         swing_pattern = 0;
+        loop_len = 0;
+        loop_state = LIFE_LOOP_OFF;
+        loop_buf_init(&loop_buf);
         initialised = 1;
     }
 
