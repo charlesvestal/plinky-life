@@ -1130,7 +1130,7 @@ struct life : panel_t {
     int swing_index(void) const { return (swing + 5) / 10; }
 
     bool is_action_pad(int x, int y) const {
-        if (y == 10) return x < 11;                /* swing, 0..100 in tens */
+        if (y == 9) return x < 11;                 /* swing, 0..100 in tens */
         if (y == 11) return x < LIFE_NUM_RATES;    /* how fast the world evolves */
         if (y == 12) return x < LIFE_NUM_RULESETS; /* which law the world lives by */
         if (y == 13) return x < 4;                 /* 0-3 edit that voice */
@@ -1143,7 +1143,7 @@ struct life : panel_t {
         /* The world's own controls - its law, its tempo and its feel - live
            together here rather than four and fourteen clicks into the settings.
            None of them belongs to a voice. */
-        if (y == 10 && x < 11)
+        if (y == 9 && x < 11)
             return x == swing_index() ? LED_RGB(0, 20, 22)
                                       : (x == 0 ? LIFE_COL_OFF : LED_RGB(0, 5, 6));
         if (y == 11 && x < LIFE_NUM_RATES)
@@ -1168,7 +1168,7 @@ struct life : panel_t {
     }
 
     static const char *action_help(int x, int y) {
-        if (y == 10 && x < 11) return "Swing - every voice shuffles; the world stays straight";
+        if (y == 9 && x < 11) return "Swing - every voice shuffles; the world stays straight";
         if (y == 11 && x < LIFE_NUM_RATES) return "How often the world evolves one generation";
         if (y == 12 && x < LIFE_NUM_RULESETS) return life_rule_help[x];
         if (y == 13 && x < 4) return "open this voice's editor - rate, rule, sound";
@@ -1185,7 +1185,7 @@ struct life : panel_t {
     }
 
     void do_action(int x, int y) {
-        if (y == 10 && x < 11) { swing = (uint8_t)(x * 10); settings_dirty = true; return; }
+        if (y == 9 && x < 11) { swing = (uint8_t)(x * 10); settings_dirty = true; return; }
         if (y == 11 && x < LIFE_NUM_RATES) { gen_rate = (uint8_t)x; settings_dirty = true; return; }
         if (y == 12 && x < LIFE_NUM_RULESETS) {
             rule_set = (uint8_t)x;
