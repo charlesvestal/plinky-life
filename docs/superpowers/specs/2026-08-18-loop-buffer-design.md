@@ -1,7 +1,7 @@
 # Loop buffer — design
 
 **Date:** 2026-08-18
-**Status:** designed, not implemented
+**Status:** implemented — see §11a for what changed on the way
 **Branch:** `loop-buffer`
 
 A rolling buffer of past generations, and a control that snaps the world back to one of them.
@@ -200,10 +200,12 @@ treat a seek as disarming the loop back to free-running, and let the player re-a
 consistent with the existing `LIFE_MAX_CATCHUP` cap, which already refuses to reconstruct
 history after a large jump.
 
-**Open:** the exact expression for the generation index in terms of `raw_phase`,
-`life_rates[gen_rate]` and `clock_divider_t` must be worked out against `llm.txt` and a stock
-panel before it is written — not inferred from how `gen_div.update` appears to behave. This
-project has a standing rule about not inventing API behaviour.
+**Resolved.** Nothing needed inventing. `clock_divider_t::step_index()`
+(`harness/plinky_stubs.h:92`) is the expression, and its body is transcribed from `llm.txt`
+rather than approximated — the stub says so in its own comment. `src/panel.cpp` already used
+it to re-derive a playhead after a seek, so this is the established precedent in this codebase,
+not a fresh inference about the API. The implementation calls `gen_div.step_index()` once per
+tick and derives each generation's index from it.
 
 ---
 
@@ -250,6 +252,28 @@ it needs.
 It is cut from v1 because re-take (§5) answers the same underlying worry — being stuck with a
 frozen palette — using a control that already exists, and because a second number next to LOOP
 is exactly the kind of thing to add once the first one has been played rather than before.
+
+---
+
+## 11a. Deviations from this design
+
+**Cancelling a re-take re-arms rather than restoring the previous loop.** §5 said cancel
+"snaps back to the previous loop". Once the world has run free, the old loop's frames may have
+aged out of the ring, so restoring it is not reliably possible — the ring is only two slots
+deeper than the longest loop. Cancel therefore returns to ARMED, which re-locks at the next
+boundary onto the last N generations. The gesture still abandons the take; it just does not
+rewind.
+
+**A seek disarms to ARMED rather than to OFF.** §8 proposed dropping back to free-running and
+making the player re-arm by hand. Returning to ARMED instead re-locks on the next boundary at
+the new position, which is the same intent with one less gesture — the loop is not silently
+lost, it re-establishes itself on the grid.
+
+**The ring stores `stable_gens` as well as the rng.** §6 listed `respawn.rng` as the state a
+restore must carry. That is not sufficient: `life_respawn_tick` counts consecutive stalled
+generations to decide *when* to sprinkle, so restoring the stream without the counter changes
+the timing of the next respawn. Both live in `loop_frame_t`. The determinism guard in
+`harness/tests.c` fails if either is dropped, which is how this was caught.
 
 ---
 
