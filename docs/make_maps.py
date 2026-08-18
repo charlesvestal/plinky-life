@@ -225,9 +225,12 @@ def action():
         for x in range(16):
             if y == ROW and x >= MOD_X:
                 continue
-            if y == 10 and x < 11:
+            if y == 9 and x < 11:
                 on = (x == 3)
                 pad(out, x, y, "#00909e" if on else ("#33333c" if x == 0 else "#052326"))
+            elif y == 10 and x < 11:
+                on = (x == 8)                       # the 16-generation pad
+                pad(out, x, y, "#00b040" if on else ("#33333c" if x == 0 else "#04220e"))
             elif y == 11 and x < 12:
                 on = (x == 8)
                 pad(out, x, y, "#c88a00" if on else "#2a1f05")
@@ -261,7 +264,8 @@ def action():
         ("t", "you never lose your place."),
         ("t", ""),
         ("h", "the world"),
-        ("t", "row 10  SWING   0-100"),
+        ("t", "row  9  SWING   0-100"),
+        ("t", "row 10  LOOP    OFF 1..32 gens"),
         ("t", "row 11  GEN     32nd..8BAR"),
         ("t", "row 12  RULE    LIFE HIGH"),
         ("t", "        MAZE CORL 34 SEED"),

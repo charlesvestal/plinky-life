@@ -92,7 +92,8 @@ Position and colour are what you learn. Each voice keeps its own colour on rows
 
 | Pads | | |
 |---|---|---|
-| `(0,10)`–`(10,10)` | swing | 0 to 100%, off at the left |
+| `(0,9)`–`(10,9)` | swing | 0 to 100%, off at the left |
+| `(0,10)`–`(10,10)` | loop | how many generations the world loops, off at the left |
 | `(0,11)`–`(11,11)` | generation rate | how often the world evolves |
 | `(0,12)`–`(5,12)` | rule | which law the world lives by, listed below |
 | `(0,13)`–`(3,13)` | edit | open that voice's editor |
@@ -106,6 +107,30 @@ into the pattern where it would have been rather than where it stopped.
 | `(1,15)` | seed | sprinkle new cells in right now |
 | `(2,15)` | freeze | stop the world changing, glows red while frozen |
 | `(3,15)` | step | advance exactly one generation |
+
+### The loop row
+
+How many generations the world loops. The left-hand pad is off and the world
+runs free; the rest are lengths in generations — 1, 2, 3, 4, 6, 8, 12, 16, 24,
+32 — not note values, so the musical duration comes from the generation rate on
+the row below. Sixteen generations at 1/16 is one bar; the same sixteen at 1/4
+is four. The status line spells it out, and re-labels itself when you change the
+rate.
+
+The pad blinks slowly while armed: the loop takes hold at the next boundary, not
+the instant you press. That is deliberate — it keeps the loop welded to the bar
+line instead of starting wherever your finger landed, and because the buffer is
+always recording there is no penalty for pressing late. What you get is the
+phrase you just played, not the one you are about to.
+
+Solid means locked. Tapping the lit pad takes a new one: the world runs free for
+one length, including anything you draw during it, then locks onto that. It is
+also how you get out of a loop, so you can never be stuck in one.
+
+A locked loop is not a locked performance. The world repeats, but the playheads
+keep walking at their own rates and the note probabilities keep rolling, so what
+you hear over it keeps moving. Drawing on a locked loop perturbs the current pass
+and is wiped when the world snaps back — to keep an edit, take a new one.
 
 The four edit pads are the one thing that takes you elsewhere.
 

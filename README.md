@@ -42,6 +42,7 @@ right.
 
 ```
 src/life.h        Conway world, population stats, respawn trigger
+src/loopbuf.h     the generation ring, and a loop length in bars
 src/selection.h   the 11 selection rules over a column
 src/traversal.h   column order: forward, reverse, ping-pong, random
 src/scales.h      29 scale masks, degree -> note
@@ -55,7 +56,7 @@ build/            amalgamation into life.cpp
 docs/             manual, generated pad maps, design spec
 ```
 
-The seven headers are pure functions of plain data with no Plinky API in them, which is why they
+The eight headers are pure functions of plain data with no Plinky API in them, which is why they
 run natively. The musical logic is proved on a laptop and `panel.cpp` is thin glue. Over 34,000
 assertions cover the world, the selection rules, the scale tables and the note lifecycle.
 
