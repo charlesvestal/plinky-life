@@ -1226,6 +1226,14 @@ static inline int chance_pass_ok(int depth, const chance_state_t *c) {
 #define LIFE_COL_ACTION     LED_RGB(0, 10, 12)
 #define LIFE_COL_DANGER     LED_RGB(24, 2, 0)
 #define LIFE_COL_OFF        LED_RGB(2, 2, 2)
+#define LIFE_COL_LOOP       LED_RGB(0, 22, 8)
+#define LIFE_COL_LOOP_DIM   LED_RGB(0, 5, 2)
+
+/* Blink for the loop row's armed and re-taking states. on_ui runs per frame,
+   so reading the clock here is enough - there is no state to keep. */
+static inline bool life_blink(uint32_t period_us) {
+    return (time_us() % period_us) < (period_us / 2);
+}
 
 /* The cell a voice just took. Deliberately NOT the voice's own colour: that put
    the note on the same hue as the column tint it sits in, which is why it read
@@ -2413,6 +2421,7 @@ struct life : panel_t {
 
     bool is_action_pad(int x, int y) const {
         if (y == 9) return x < 11;                 /* swing, 0..100 in tens */
+        if (y == 10) return x < LIFE_NUM_LOOP_LENS;/* loop length, in generations */
         if (y == 11) return x < LIFE_NUM_RATES;    /* how fast the world evolves */
         if (y == 12) return x < LIFE_NUM_RULESETS; /* which law the world lives by */
         if (y == 13) return x < 4;                 /* 0-3 edit that voice */
@@ -2428,6 +2437,19 @@ struct life : panel_t {
         if (y == 9 && x < 11)
             return x == swing_index() ? LED_RGB(0, 20, 22)
                                       : (x == 0 ? LIFE_COL_OFF : LED_RGB(0, 5, 6));
+        if (y == 10 && x < LIFE_NUM_LOOP_LENS) {
+            if (x != loop_len) return x == 0 ? LIFE_COL_OFF : LIFE_COL_LOOP_DIM;
+            switch (loop_state) {
+            case LIFE_LOOP_ARMED:
+                return life_blink(500000u) ? LIFE_COL_LOOP : LIFE_COL_LOOP_DIM;
+            case LIFE_LOOP_RETAKE:
+                return life_blink(150000u) ? LIFE_COL_LOOP : LIFE_COL_LOOP_DIM;
+            case LIFE_LOOP_LOCKED:
+                return LIFE_COL_LOOP;
+            default:
+                return x == 0 ? LIFE_COL_OFF : LIFE_COL_LOOP_DIM;
+            }
+        }
         if (y == 11 && x < LIFE_NUM_RATES)
             return x == gen_rate ? LED_RGB(22, 14, 0) : LED_RGB(5, 3, 0);
         if (y == 12 && x < LIFE_NUM_RULESETS)
@@ -2451,6 +2473,9 @@ struct life : panel_t {
 
     static const char *action_help(int x, int y) {
         if (y == 9 && x < 11) return "Swing - every voice shuffles; the world stays straight";
+        if (y == 10 && x < LIFE_NUM_LOOP_LENS)
+            return x == 0 ? "Loop off - the world runs free"
+                          : "Loop this many generations; tap the lit pad for a new take";
         if (y == 11 && x < LIFE_NUM_RATES) return "How often the world evolves one generation";
         if (y == 12 && x < LIFE_NUM_RULESETS) return life_rule_help[x];
         if (y == 13 && x < 4) return "open this voice's editor - rate, rule, sound";
@@ -2468,6 +2493,29 @@ struct life : panel_t {
 
     void do_action(int x, int y) {
         if (y == 9 && x < 11) { swing = (uint8_t)(x * 10); settings_dirty = true; return; }
+        if (y == 10 && x < LIFE_NUM_LOOP_LENS) {
+            if (x == 0) {
+                /* Leaving a loop needs no alignment, so OFF is immediate. */
+                loop_len = 0;
+                loop_state = LIFE_LOOP_OFF;
+            } else if (x != loop_len) {
+                loop_len = (uint8_t)x;
+                loop_state = LIFE_LOOP_ARMED;
+            } else switch (loop_state) {
+                /* Tapping the lit pad. While locked, the last N generations ARE
+                   the loop, so "grab the last N" would hand back what is already
+                   playing - re-take therefore means run free for one length,
+                   including anything drawn during it, and lock onto that. It is
+                   also the escape from any loop, which is why one can never be
+                   stuck in one. */
+            case LIFE_LOOP_LOCKED: loop_state = LIFE_LOOP_RETAKE; break;
+            case LIFE_LOOP_ARMED:  loop_state = LIFE_LOOP_OFF;    break;
+            case LIFE_LOOP_RETAKE: loop_state = LIFE_LOOP_ARMED;  break;
+            default:               loop_state = LIFE_LOOP_ARMED;  break;
+            }
+            settings_dirty = true;
+            return;
+        }
         if (y == 11 && x < LIFE_NUM_RATES) { gen_rate = (uint8_t)x; settings_dirty = true; return; }
         if (y == 12 && x < LIFE_NUM_RULESETS) {
             rule_set = (uint8_t)x;
@@ -2738,6 +2786,30 @@ struct life : panel_t {
         int x = (LIFE_W - w) / 2;
         if (x < 0) x = 0;
         leds_draw_string(x, zone_y, FONT_4, life_voice_bright[edit_voice], txt);
+    }
+
+    /* The loop's length is generations; its musical duration is derived. Saying
+       both is the whole point - it is how "16 generations" reaches the player as
+       "1 bar", and why changing the generation rate visibly re-labels the loop. */
+    void set_action_help_text(void) {
+        const char *rule = life_rulesets[rule_set].name;
+        const char *rate = life_rate_names[gen_rate];
+        int len = (int)life_loop_lens[loop_len];
+
+        if (!len) {
+            set_help_text("#fc2#*Actions#. %s gen %s loop off swing %d%%", rule, rate, swing);
+            return;
+        }
+
+        loop_phrase_t p = loop_phrase(len, life_rates[gen_rate].num,
+                                      life_rates[gen_rate].den);
+        const char *unit = p.unit == LOOP_UNIT_BAR ? "bar" : "beat";
+        if (p.den == 1)
+            set_help_text("#fc2#*Actions#. %s gen %s loop %d gen = %d %s%s swing %d%%",
+                          rule, rate, len, p.num, unit, p.num == 1 ? " " : "s ", swing);
+        else
+            set_help_text("#fc2#*Actions#. %s gen %s loop %d gen = %d/%d %s swing %d%%",
+                          rule, rate, len, p.num, p.den, unit, swing);
     }
 
     void set_voice_help_text(void) {
@@ -3542,8 +3614,7 @@ struct life : panel_t {
         if (mode == LIFE_UI_VOICE)
             set_voice_help_text();
         else if (mode == LIFE_UI_ACTION)
-            set_help_text("#fc2#*Actions#. %s gen %s swing %d%% edit mute solo clear", life_rulesets[rule_set].name,
-                          life_rate_names[gen_rate], swing);
+            set_action_help_text();
         else
             /* The world view is where you spend the time, so its one line of
                text says what the four voices are set to - otherwise the only
