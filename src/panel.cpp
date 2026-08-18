@@ -633,6 +633,9 @@ struct life : panel_t {
         if (rule_set >= LIFE_NUM_RULESETS) rule_set = 0;
         if (swing > 100) swing = 0;
         if (swing_pattern > 7) swing_pattern = 0;
+        if (loop_len >= LIFE_NUM_LOOP_LENS) loop_len = 0;
+        loop_state = LIFE_LOOP_OFF;
+        loop_buf_init(&loop_buf);
         if (pref_root > 11) pref_root = 0;
         if (pref_scale >= LIFE_NUM_SCALES) pref_scale = 9;
         if (pref_octave < 1) pref_octave = 1;
@@ -2655,6 +2658,10 @@ struct life : panel_t {
         FIELD("rule", rule_set);
         FIELD("swing", swing);
         FIELD("swpat", swing_pattern);
+        /* The length is a setting; armed/locked is transport state and is
+           deliberately not saved. A patch loads with the length set and the
+           loop disengaged. */
+        FIELD("loop", loop_len);
         FIELD("vacc", v_accent);
         FIELD("vprb", v_prob);
         FIELD("vrat", v_ratchet);
