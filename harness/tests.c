@@ -17,6 +17,7 @@
 #include "../src/voice.h"
 #include "../src/ccmap.h"
 #include "../src/chance.h"
+#include "../src/loopbuf.h"
 
 static int failures = 0;
 static int checks = 0;
@@ -933,6 +934,150 @@ static void test_pass_divisor_range_and_gating(void) {
     CHECK(played == 40 / n, "every-Nth played %d of 40 with divisor %d", played, n);
 }
 
+/* ------------------------------------------------------------- loopbuf.h -- */
+
+static void fill_pseudorandom(life_world_t *w, unsigned int seed) {
+    unsigned int r = seed ? seed : 1u;
+    for (int i = 0; i < LIFE_CELLS; ++i) {
+        r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+        w->cell[i] = (unsigned char)(r & 1u);
+    }
+}
+
+static void test_pack_round_trips(void) {
+    life_world_t a, b;
+    loop_frame_t f;
+    life_respawn_t r;
+
+    for (unsigned int seed = 1; seed <= 64; ++seed) {
+        fill_pseudorandom(&a, seed);
+        life_respawn_init(&r, seed);
+        loop_frame_set(&f, &a, &r);
+        loop_frame_to_world(&f, &b);
+        CHECK(memcmp(a.cell, b.cell, LIFE_CELLS) == 0,
+              "packed world did not round-trip for seed %u", seed);
+    }
+}
+
+static void test_frame_carries_respawn_state(void) {
+    life_world_t w;
+    loop_frame_t f;
+    life_respawn_t in, out;
+
+    life_clear(&w);
+    life_respawn_init(&in, 0xABCDEF01u);
+    in.stable_gens = 7;
+    loop_frame_set(&f, &w, &in);
+
+    life_respawn_init(&out, 1u);
+    loop_frame_to_respawn(&f, &out);
+    CHECK(out.rng == 0xABCDEF01u, "rng not carried: %u", out.rng);
+    CHECK(out.stable_gens == 7, "stable_gens not carried: %d", out.stable_gens);
+}
+
+static void test_peek_walks_back_through_history(void) {
+    loop_buf_t b;
+    life_world_t w, got;
+    life_respawn_t r;
+    loop_frame_t f;
+
+    loop_buf_init(&b);
+    life_respawn_init(&r, 1u);
+
+    /* Generation n is the world with exactly cell n alive. */
+    for (int n = 0; n < 10; ++n) {
+        life_clear(&w);
+        w.cell[n] = 1;
+        loop_record(&b, &w, &r);
+    }
+
+    for (int back = 0; back < 10; ++back) {
+        CHECK(loop_peek(&b, back, &f), "peek back %d failed", back);
+        loop_frame_to_world(&f, &got);
+        CHECK(got.cell[9 - back] == 1 && life_population(&got) == 1,
+              "peek back %d returned the wrong generation", back);
+    }
+}
+
+static void test_peek_refuses_history_it_does_not_have(void) {
+    loop_buf_t b;
+    life_world_t w;
+    life_respawn_t r;
+    loop_frame_t f;
+
+    loop_buf_init(&b);
+    life_respawn_init(&r, 1u);
+    life_clear(&w);
+
+    CHECK(!loop_peek(&b, 0, &f), "empty ring returned a frame");
+
+    for (int n = 0; n < 3; ++n) loop_record(&b, &w, &r);
+    CHECK(loop_peek(&b, 2, &f), "peek back 2 of 3 should succeed");
+    CHECK(!loop_peek(&b, 3, &f), "peek back 3 of 3 should fail");
+}
+
+static void test_ring_survives_wraparound(void) {
+    loop_buf_t b;
+    life_world_t w, got;
+    life_respawn_t r;
+    loop_frame_t f;
+
+    loop_buf_init(&b);
+    life_respawn_init(&r, 1u);
+
+    for (int n = 0; n < 200; ++n) {
+        life_clear(&w);
+        w.cell[n % LIFE_CELLS] = 1;
+        loop_record(&b, &w, &r);
+    }
+
+    /* The deepest peek the panel ever makes: the longest loop, plus the extra
+       generation prev_world needs. */
+    CHECK(loop_peek(&b, LOOP_MAX_LEN + 1, &f), "deepest peek failed after wraparound");
+    loop_frame_to_world(&f, &got);
+    CHECK(got.cell[(199 - (LOOP_MAX_LEN + 1)) % LIFE_CELLS] == 1,
+          "deepest peek returned the wrong generation after wraparound");
+}
+
+static void test_ring_is_deep_enough_for_the_longest_loop(void) {
+    CHECK(LOOP_SLOTS >= LOOP_MAX_LEN + 2,
+          "ring holds %d slots, needs %d", LOOP_SLOTS, LOOP_MAX_LEN + 2);
+}
+
+static void test_phrase_reads_as_bars_when_it_divides(void) {
+    /* num is steps per quarter note, so {4,1} is 16ths and {1,1} is quarters. */
+    loop_phrase_t p = loop_phrase(16, 4, 1);
+    CHECK(p.unit == LOOP_UNIT_BAR && p.num == 1 && p.den == 1,
+          "16 gens at 1/16 read as %d/%d unit %d", p.num, p.den, p.unit);
+
+    p = loop_phrase(16, 1, 1);
+    CHECK(p.unit == LOOP_UNIT_BAR && p.num == 4 && p.den == 1,
+          "16 gens at 1/4 read as %d/%d unit %d", p.num, p.den, p.unit);
+
+    p = loop_phrase(4, 4, 1);
+    CHECK(p.unit == LOOP_UNIT_BEAT && p.num == 1 && p.den == 1,
+          "4 gens at 1/16 read as %d/%d unit %d", p.num, p.den, p.unit);
+}
+
+static void test_phrase_reduces_fractional_loops(void) {
+    /* 8th-note triplets: {3,1}. Four of them is 4/3 of a beat. */
+    loop_phrase_t p = loop_phrase(4, 3, 1);
+    CHECK(p.unit == LOOP_UNIT_BEAT && p.num == 4 && p.den == 3,
+          "4 gens at 8T read as %d/%d unit %d", p.num, p.den, p.unit);
+
+    /* 32nds: {8,1}. Two of them is a quarter of a beat. */
+    p = loop_phrase(2, 8, 1);
+    CHECK(p.unit == LOOP_UNIT_BEAT && p.num == 1 && p.den == 4,
+          "2 gens at 32nd read as %d/%d unit %d", p.num, p.den, p.unit);
+}
+
+static void test_phrase_handles_slow_generation_rates(void) {
+    /* {1,8} is one generation per 8 quarter notes, i.e. 2BAR. */
+    loop_phrase_t p = loop_phrase(4, 1, 8);
+    CHECK(p.unit == LOOP_UNIT_BAR && p.num == 8 && p.den == 1,
+          "4 gens at 2BAR read as %d/%d unit %d", p.num, p.den, p.unit);
+}
+
 /* ------------------------------------------------------------------------- */
 
 int main(void) {
@@ -1013,6 +1158,16 @@ int main(void) {
     test_ratchets_are_deterministic();
     test_only_survivors_tie();
     test_pass_divisor_range_and_gating();
+
+    test_pack_round_trips();
+    test_frame_carries_respawn_state();
+    test_peek_walks_back_through_history();
+    test_peek_refuses_history_it_does_not_have();
+    test_ring_survives_wraparound();
+    test_ring_is_deep_enough_for_the_longest_loop();
+    test_phrase_reads_as_bars_when_it_divides();
+    test_phrase_reduces_fractional_loops();
+    test_phrase_handles_slow_generation_rates();
 
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
