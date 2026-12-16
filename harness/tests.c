@@ -1171,6 +1171,89 @@ static void test_restore_reproduces_every_ruleset(void) {
     }
 }
 
+/* A locked loop repeats at exactly its length, for every length offered, and
+   keeps doing so across many boundaries. The first version restored before
+   overwriting the newest frame, so the loop only took hold on every other
+   boundary and repeated at twice its length. */
+static void step_and_loop(life_world_t *w, life_respawn_t *r, loop_buf_t *b, int *state,
+                          int len, unsigned int index) {
+    life_world_t scratch, prev;
+    life_stats_t st;
+    life_step_rule(w, &scratch, &st, 0);
+    memcpy(w->cell, scratch.cell, LIFE_CELLS);
+    if (life_respawn_tick(r, &st, 20, 4)) life_respawn_apply(w, r, 8);
+    *state = loop_on_generation(b, *state, len, index, w, r, &prev);
+}
+
+static void test_locked_loop_repeats_at_its_length(void) {
+    static const int lens[] = { 1, 2, 3, 4, 6, 8, 12, 16, 24, 32 };
+    for (unsigned li = 0; li < sizeof(lens) / sizeof(lens[0]); ++li) {
+        int len = lens[li];
+        life_world_t w;
+        life_respawn_t r;
+        loop_buf_t b;
+        int state = LOOP_STATE_OFF;
+        unsigned int index = 0;
+
+        fill_pseudorandom(&w, 4242u + (unsigned)len);
+        life_respawn_init(&r, 0xABCDu);
+        loop_buf_init(&b);
+
+        for (int i = 0; i < 40; ++i) step_and_loop(&w, &r, &b, &state, len, ++index);
+        state = LOOP_STATE_ARMED;
+        while (state != LOOP_STATE_LOCKED) step_and_loop(&w, &r, &b, &state, len, ++index);
+
+        /* record six loop lengths, generation by generation */
+        static life_world_t seen[6 * 32];
+        int n = 6 * len;
+        for (int i = 0; i < n; ++i) {
+            step_and_loop(&w, &r, &b, &state, len, ++index);
+            seen[i] = w;
+        }
+        int repeats = 1;
+        for (int i = 0; i + len < n; ++i)
+            if (memcmp(seen[i].cell, seen[i + len].cell, LIFE_CELLS) != 0) repeats = 0;
+        CHECK(repeats, "a loop of %d generations did not repeat every %d", len, len);
+    }
+}
+
+static void test_loop_retake_locks_after_one_length(void) {
+    life_world_t w;
+    life_respawn_t r;
+    loop_buf_t b;
+    int state = LOOP_STATE_LOCKED;
+    unsigned int index = 0;
+    fill_pseudorandom(&w, 99u);
+    life_respawn_init(&r, 1u);
+    loop_buf_init(&b);
+    for (int i = 0; i < 20; ++i) step_and_loop(&w, &r, &b, &state, 4, ++index);
+    state = LOOP_STATE_RETAKE;
+    while (index % 4) step_and_loop(&w, &r, &b, &state, 4, ++index);
+    CHECK(state == LOOP_STATE_RETAKE, "retake changed state before a boundary");
+    step_and_loop(&w, &r, &b, &state, 4, ++index);
+    step_and_loop(&w, &r, &b, &state, 4, ++index);
+    step_and_loop(&w, &r, &b, &state, 4, ++index);
+    step_and_loop(&w, &r, &b, &state, 4, ++index);
+    CHECK(state == LOOP_STATE_LOCKED, "retake did not lock at the next boundary");
+}
+
+static void test_loop_off_never_jumps(void) {
+    life_world_t w, ref;
+    life_respawn_t r, rr;
+    loop_buf_t b;
+    int state = LOOP_STATE_OFF;
+    fill_pseudorandom(&w, 7u);
+    ref = w;
+    life_respawn_init(&r, 5u);
+    rr = r;
+    loop_buf_init(&b);
+    for (unsigned i = 1; i <= 64; ++i) {
+        step_and_loop(&w, &r, &b, &state, 4, i);
+        run_generations(&ref, &rr, 1, 0, 20, 4, 8);
+    }
+    CHECK(memcmp(w.cell, ref.cell, LIFE_CELLS) == 0, "an off loop changed the world");
+}
+
 /* ------------------------------------------------------------------------- */
 
 int main(void) {
@@ -1265,6 +1348,9 @@ int main(void) {
     test_restore_reproduces_the_future();
     test_restore_reproduces_the_future_through_a_respawn();
     test_restore_reproduces_every_ruleset();
+    test_locked_loop_repeats_at_its_length();
+    test_loop_retake_locks_after_one_length();
+    test_loop_off_never_jumps();
 
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

@@ -78,6 +78,65 @@ static inline int loop_peek(const loop_buf_t *b, int back, loop_frame_t *out) {
     return 1;
 }
 
+/* --- Locking ---------------------------------------------------------------
+
+   What the loop does once per generation, kept here rather than in the panel so
+   it runs on the desktop. */
+
+enum {
+    LOOP_STATE_OFF = 0,
+    LOOP_STATE_ARMED,    /* waiting for the boundary that locks it */
+    LOOP_STATE_LOCKED,   /* jumping back one length at every boundary */
+    LOOP_STATE_RETAKE,   /* running free for one length, then locking on that */
+};
+
+/* Jump the world back `len` generations: the world, the respawn stream that
+   decides when cells are sprinkled in, and prev_world (which may be NULL) so
+   tie logic sees no seam. Returns 0, changing nothing, when the ring does not
+   hold that much history yet.
+
+   The newest frame was recorded BEFORE the jump. It is overwritten with what
+   plays from here, because the next boundary jumps back `len` frames onto
+   exactly this slot. Left as it was, that jump would land on this boundary's
+   pre-jump world, the one already playing, and the loop would only take hold
+   on every other boundary: twice its length. */
+static inline int loop_jump(loop_buf_t *b, int len, life_world_t *w, life_respawn_t *r,
+                            life_world_t *prev_world) {
+    loop_frame_t target, before;
+    if (!loop_peek(b, len, &target)) return 0;
+    loop_frame_to_world(&target, w);
+    loop_frame_to_respawn(&target, r);
+    if (prev_world && loop_peek(b, len + 1, &before)) loop_frame_to_world(&before, prev_world);
+    loop_frame_set(&b->frame[b->head], w, r);
+    return 1;
+}
+
+/* Call once per generation, after stepping, with that generation's
+   transport-derived index. Records unconditionally - that is what makes arming
+   retroactive - then acts on a boundary. Returns the new state. */
+static inline int loop_on_generation(loop_buf_t *b, int state, int len, unsigned int index,
+                                     life_world_t *w, life_respawn_t *r,
+                                     life_world_t *prev_world) {
+    loop_record(b, w, r);
+    if (len <= 0 || state == LOOP_STATE_OFF) return state;
+    if (index % (unsigned int)len) return state;     /* not a boundary */
+
+    switch (state) {
+    case LOOP_STATE_ARMED:
+        return loop_jump(b, len, w, r, prev_world) ? LOOP_STATE_LOCKED : LOOP_STATE_ARMED;
+    case LOOP_STATE_LOCKED:
+        loop_jump(b, len, w, r, prev_world);
+        return LOOP_STATE_LOCKED;
+    case LOOP_STATE_RETAKE:
+        /* One length of free running is over, so the fresh material - and
+           anything drawn during it - is now the loop. Nothing to restore this
+           time; the next boundary jumps back onto exactly this. */
+        return LOOP_STATE_LOCKED;
+    default:
+        return state;
+    }
+}
+
 /* --- Phrase arithmetic ----------------------------------------------------
 
    The loop length is a count of GENERATIONS, never a note value. Its musical
