@@ -286,6 +286,65 @@ static inline int loop_peek(const loop_buf_t *b, int back, loop_frame_t *out) {
     return 1;
 }
 
+/* --- Locking ---------------------------------------------------------------
+
+   What the loop does once per generation, kept here rather than in the panel so
+   it runs on the desktop. */
+
+enum {
+    LOOP_STATE_OFF = 0,
+    LOOP_STATE_ARMED,    /* waiting for the boundary that locks it */
+    LOOP_STATE_LOCKED,   /* jumping back one length at every boundary */
+    LOOP_STATE_RETAKE,   /* running free for one length, then locking on that */
+};
+
+/* Jump the world back `len` generations: the world, the respawn stream that
+   decides when cells are sprinkled in, and prev_world (which may be NULL) so
+   tie logic sees no seam. Returns 0, changing nothing, when the ring does not
+   hold that much history yet.
+
+   The newest frame was recorded BEFORE the jump. It is overwritten with what
+   plays from here, because the next boundary jumps back `len` frames onto
+   exactly this slot. Left as it was, that jump would land on this boundary's
+   pre-jump world, the one already playing, and the loop would only take hold
+   on every other boundary: twice its length. */
+static inline int loop_jump(loop_buf_t *b, int len, life_world_t *w, life_respawn_t *r,
+                            life_world_t *prev_world) {
+    loop_frame_t target, before;
+    if (!loop_peek(b, len, &target)) return 0;
+    loop_frame_to_world(&target, w);
+    loop_frame_to_respawn(&target, r);
+    if (prev_world && loop_peek(b, len + 1, &before)) loop_frame_to_world(&before, prev_world);
+    loop_frame_set(&b->frame[b->head], w, r);
+    return 1;
+}
+
+/* Call once per generation, after stepping, with that generation's
+   transport-derived index. Records unconditionally - that is what makes arming
+   retroactive - then acts on a boundary. Returns the new state. */
+static inline int loop_on_generation(loop_buf_t *b, int state, int len, unsigned int index,
+                                     life_world_t *w, life_respawn_t *r,
+                                     life_world_t *prev_world) {
+    loop_record(b, w, r);
+    if (len <= 0 || state == LOOP_STATE_OFF) return state;
+    if (index % (unsigned int)len) return state;     /* not a boundary */
+
+    switch (state) {
+    case LOOP_STATE_ARMED:
+        return loop_jump(b, len, w, r, prev_world) ? LOOP_STATE_LOCKED : LOOP_STATE_ARMED;
+    case LOOP_STATE_LOCKED:
+        loop_jump(b, len, w, r, prev_world);
+        return LOOP_STATE_LOCKED;
+    case LOOP_STATE_RETAKE:
+        /* One length of free running is over, so the fresh material - and
+           anything drawn during it - is now the loop. Nothing to restore this
+           time; the next boundary jumps back onto exactly this. */
+        return LOOP_STATE_LOCKED;
+    default:
+        return state;
+    }
+}
+
 /* --- Phrase arithmetic ----------------------------------------------------
 
    The loop length is a count of GENERATIONS, never a note value. Its musical
@@ -1298,10 +1357,10 @@ static const unsigned char life_loop_lens[] = { 0, 1, 2, 3, 4, 6, 8, 12, 16, 24,
 #define LIFE_NUM_LOOP_LENS ((int)(sizeof(life_loop_lens) / sizeof(life_loop_lens[0])))
 
 enum {
-    LIFE_LOOP_OFF = 0,
-    LIFE_LOOP_ARMED,    /* waiting for the boundary that locks it */
-    LIFE_LOOP_LOCKED,   /* jumping back one length at every boundary */
-    LIFE_LOOP_RETAKE,   /* running free for one length, then locking on that */
+    LIFE_LOOP_OFF = LOOP_STATE_OFF,
+    LIFE_LOOP_ARMED = LOOP_STATE_ARMED,     /* waiting for the boundary that locks it */
+    LIFE_LOOP_LOCKED = LOOP_STATE_LOCKED,   /* jumping back one length at every boundary */
+    LIFE_LOOP_RETAKE = LOOP_STATE_RETAKE,   /* running free for one length, then locking on that */
 };
 
 static const char *const life_note_names[12] = {
@@ -2029,56 +2088,17 @@ struct life : panel_t {
         send_simulation_cv();
     }
 
-    /* Jump the world back `len` generations.
-
-       Restores the simulation's whole state - the world plus the respawn
-       stream that decides when cells are sprinkled back in - and prev_world
-       with it, so tie logic does not see one generation of nonsense at the
-       seam. Returns false when the ring has not got that much history yet,
-       which leaves an armed loop armed rather than half-applying.
-
-       Everything else deliberately keeps running. Playheads, note chance,
-       ratchets and conditionals all carry their own state across the jump,
-       which is what stops a fixed world being a fixed performance: the palette
-       repeats, the reading of it does not. */
-    bool loop_restore(int len) {
-        loop_frame_t target, before;
-        if (!loop_peek(&loop_buf, len, &target)) return false;
-        loop_frame_to_world(&target, &world);
-        loop_frame_to_respawn(&target, &respawn);
-        if (loop_peek(&loop_buf, len + 1, &before))
-            loop_frame_to_world(&before, &prev_world);
-        return true;
-    }
-
     /* One call per generation, with that generation's transport-derived index.
+       The ring and the jump live in loopbuf.h, where the desktop tests run them.
 
-       Recording is unconditional - it is what makes arming retroactive. By the
-       time you press a pad, the phrase you want is already in the ring, so what
-       locks is the phrase you just played rather than the one you are about to. */
+       Everything else deliberately keeps running across a jump. Playheads, note
+       chance, ratchets and conditionals all carry their own state, which is what
+       stops a fixed world being a fixed performance: the palette repeats, the
+       reading of it does not. */
     void loop_on_generation(uint32_t index) {
-        loop_record(&loop_buf, &world, &respawn);
-
-        int len = (int)life_loop_lens[loop_len];
-        if (!len || loop_state == LIFE_LOOP_OFF) return;
-        if (index % (uint32_t)len) return;      /* not a boundary */
-
-        switch (loop_state) {
-        case LIFE_LOOP_ARMED:
-            if (loop_restore(len)) loop_state = LIFE_LOOP_LOCKED;
-            break;
-        case LIFE_LOOP_LOCKED:
-            loop_restore(len);
-            break;
-        case LIFE_LOOP_RETAKE:
-            /* One length of free running is over, so the fresh material - and
-               anything drawn during it - is now the loop. Nothing to restore
-               this time; the next boundary jumps back onto exactly this. */
-            loop_state = LIFE_LOOP_LOCKED;
-            break;
-        default:
-            break;
-        }
+        loop_state = (uint8_t)::loop_on_generation(&loop_buf, loop_state,
+                                                   (int)life_loop_lens[loop_len], index,
+                                                   &world, &respawn, &prev_world);
     }
 
     /* How many notes this playhead may sound at once.
@@ -3878,7 +3898,10 @@ struct life : panel_t {
             v_rule[v] = (uint8_t)(v == 0 ? SEL_FIRST : v == 1 ? SEL_WALK
                                         : v == 2   ? SEL_RANDOM
                                                    : SEL_LAST);
-            v_pitch[v] = (int8_t)(v * -3);
+            /* 0, -3, -6, -7: voice 4 sits at the bottom of the pitch row,
+               where the CC block can reach it (v * -3 gave -9, which a CC
+               echo clamped to -7) */
+            v_pitch[v] = (int8_t)(v < 3 ? v * -3 : -LIFE_PITCH_CENTRE);
             v_length[v] = 60;
             v_accent[v] = 60;
             v_prob[v] = 0;

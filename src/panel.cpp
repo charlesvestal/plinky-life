@@ -106,10 +106,10 @@ static const unsigned char life_loop_lens[] = { 0, 1, 2, 3, 4, 6, 8, 12, 16, 24,
 #define LIFE_NUM_LOOP_LENS ((int)(sizeof(life_loop_lens) / sizeof(life_loop_lens[0])))
 
 enum {
-    LIFE_LOOP_OFF = 0,
-    LIFE_LOOP_ARMED,    /* waiting for the boundary that locks it */
-    LIFE_LOOP_LOCKED,   /* jumping back one length at every boundary */
-    LIFE_LOOP_RETAKE,   /* running free for one length, then locking on that */
+    LIFE_LOOP_OFF = LOOP_STATE_OFF,
+    LIFE_LOOP_ARMED = LOOP_STATE_ARMED,     /* waiting for the boundary that locks it */
+    LIFE_LOOP_LOCKED = LOOP_STATE_LOCKED,   /* jumping back one length at every boundary */
+    LIFE_LOOP_RETAKE = LOOP_STATE_RETAKE,   /* running free for one length, then locking on that */
 };
 
 static const char *const life_note_names[12] = {
@@ -837,56 +837,17 @@ struct life : panel_t {
         send_simulation_cv();
     }
 
-    /* Jump the world back `len` generations.
-
-       Restores the simulation's whole state - the world plus the respawn
-       stream that decides when cells are sprinkled back in - and prev_world
-       with it, so tie logic does not see one generation of nonsense at the
-       seam. Returns false when the ring has not got that much history yet,
-       which leaves an armed loop armed rather than half-applying.
-
-       Everything else deliberately keeps running. Playheads, note chance,
-       ratchets and conditionals all carry their own state across the jump,
-       which is what stops a fixed world being a fixed performance: the palette
-       repeats, the reading of it does not. */
-    bool loop_restore(int len) {
-        loop_frame_t target, before;
-        if (!loop_peek(&loop_buf, len, &target)) return false;
-        loop_frame_to_world(&target, &world);
-        loop_frame_to_respawn(&target, &respawn);
-        if (loop_peek(&loop_buf, len + 1, &before))
-            loop_frame_to_world(&before, &prev_world);
-        return true;
-    }
-
     /* One call per generation, with that generation's transport-derived index.
+       The ring and the jump live in loopbuf.h, where the desktop tests run them.
 
-       Recording is unconditional - it is what makes arming retroactive. By the
-       time you press a pad, the phrase you want is already in the ring, so what
-       locks is the phrase you just played rather than the one you are about to. */
+       Everything else deliberately keeps running across a jump. Playheads, note
+       chance, ratchets and conditionals all carry their own state, which is what
+       stops a fixed world being a fixed performance: the palette repeats, the
+       reading of it does not. */
     void loop_on_generation(uint32_t index) {
-        loop_record(&loop_buf, &world, &respawn);
-
-        int len = (int)life_loop_lens[loop_len];
-        if (!len || loop_state == LIFE_LOOP_OFF) return;
-        if (index % (uint32_t)len) return;      /* not a boundary */
-
-        switch (loop_state) {
-        case LIFE_LOOP_ARMED:
-            if (loop_restore(len)) loop_state = LIFE_LOOP_LOCKED;
-            break;
-        case LIFE_LOOP_LOCKED:
-            loop_restore(len);
-            break;
-        case LIFE_LOOP_RETAKE:
-            /* One length of free running is over, so the fresh material - and
-               anything drawn during it - is now the loop. Nothing to restore
-               this time; the next boundary jumps back onto exactly this. */
-            loop_state = LIFE_LOOP_LOCKED;
-            break;
-        default:
-            break;
-        }
+        loop_state = (uint8_t)::loop_on_generation(&loop_buf, loop_state,
+                                                   (int)life_loop_lens[loop_len], index,
+                                                   &world, &respawn, &prev_world);
     }
 
     /* How many notes this playhead may sound at once.
@@ -2686,7 +2647,10 @@ struct life : panel_t {
             v_rule[v] = (uint8_t)(v == 0 ? SEL_FIRST : v == 1 ? SEL_WALK
                                         : v == 2   ? SEL_RANDOM
                                                    : SEL_LAST);
-            v_pitch[v] = (int8_t)(v * -3);
+            /* 0, -3, -6, -7: voice 4 sits at the bottom of the pitch row,
+               where the CC block can reach it (v * -3 gave -9, which a CC
+               echo clamped to -7) */
+            v_pitch[v] = (int8_t)(v < 3 ? v * -3 : -LIFE_PITCH_CENTRE);
             v_length[v] = 60;
             v_accent[v] = 60;
             v_prob[v] = 0;
